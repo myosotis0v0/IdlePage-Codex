@@ -48,7 +48,7 @@ internal sealed class ReaderWindow : Window
     nint handle, host, lastForeground;
     readonly Native.MouseHook wheelHook;
     nint wheelHandle;
-    Native.Rect wheelBounds;
+    Native.Rect markerBounds, wheelBounds;
     bool expanded, pinned, concealed, hotkeyRegistered;
     bool leavePosted;
     bool CollapseOnLeave => expanded && !pinned && panel == null;
@@ -319,13 +319,16 @@ internal sealed class ReaderWindow : Window
         if (!Native.GetWindowRect(handle, out var current) || current.Left != left || current.Top != top ||
             current.Right != left + pixelWidth || current.Bottom != top + pixelHeight)
             Native.SetWindowPos(handle, 0, left, top, pixelWidth, pixelHeight, 0x14);
-        if (host != 0 && Native.GetWindowRect(handle, out readingBounds))
+        if (Native.GetWindowRect(handle, out readingBounds))
         {
-            // Route only within the text block; all its inter-glyph pixels have zero alpha.
+            markerBounds = readingBounds;
+            markerBounds.Right = Math.Min(markerBounds.Right, markerBounds.Left + (int)Math.Ceiling(24 * scale));
+            markerBounds.Top = Math.Max(markerBounds.Top, readingBounds.Bottom - (int)Math.Ceiling(20 * scale));
+            if (!expanded) layoutWidth = width;
             wheelBounds = readingBounds;
             wheelBounds.Left += (int)Math.Round(body.Margin.Left * scale);
             wheelBounds.Right = Math.Min(wheelBounds.Right, wheelBounds.Left + (int)Math.Ceiling(body.ActualWidth * scale));
-            if (wheelHandle == 0) wheelHandle = Native.SetWindowsHookExW(14, wheelHook, Native.GetModuleHandleW(null), 0);
+            if (host != 0 && wheelHandle == 0) wheelHandle = Native.SetWindowsHookExW(14, wheelHook, Native.GetModuleHandleW(null), 0);
         }
         PositionPanel();
     }
@@ -362,11 +365,10 @@ internal sealed class ReaderWindow : Window
             var point = Marshal.PtrToStructure<Native.Point>(data);
             if (message == 0x204 && point.X >= readingBounds.Left && point.X < readingBounds.Right &&
                 point.Y >= readingBounds.Top && point.Y < readingBounds.Bottom) { rightPressed = true; return 1; }
-            if (message == 0x20A && expanded && point.X >= wheelBounds.Left && point.X < wheelBounds.Right &&
-                point.Y >= wheelBounds.Top && point.Y < wheelBounds.Bottom)
+            if (message == 0x20A && AcceptsWheel(point))
             {
                 // Post and return immediately so the global input callback never performs I/O.
-                if (Native.PostMessageW(handle, 0x8001, Marshal.ReadInt32(data, 8), 0)) return 1;
+                if (Native.PostMessageW(handle, 0x8001, Marshal.ReadInt32(data, 8), ContainsPoint(markerBounds, point) ? 1 : 0)) return 1;
             }
         }
         return Native.CallNextHookEx(0, code, message, data);
@@ -374,6 +376,9 @@ internal sealed class ReaderWindow : Window
 
     static bool ContainsPoint(Native.Rect bounds, Native.Point point) =>
         point.X >= bounds.Left && point.X < bounds.Right && point.Y >= bounds.Top && point.Y < bounds.Bottom;
+
+    bool AcceptsWheel(Native.Point point) =>
+        ContainsPoint(markerBounds, point) || (expanded && ContainsPoint(wheelBounds, point));
 
     void ApplyInputStyle()
     {
@@ -403,7 +408,12 @@ internal sealed class ReaderWindow : Window
             }
             handled = true;
         }
-        if ((msg == 0x8001 || msg == 0x20A) && expanded && IsVisible && panel == null) {
+        if ((msg == 0x8001 || msg == 0x20A) && IsVisible && panel == null && (host == 0 || Native.GetForegroundWindow() == host)) {
+            if (msg == 0x20A) {
+                var point = new Native.Point { X = (short)(long)lp, Y = (short)((long)lp >> 16) };
+                if (!AcceptsWheel(point)) return 0;
+            } else if (!expanded && lp == 0) return 0;
+            if (!expanded) { Expand(true); UpdateText(layoutWidth); since = 0; }
             wheelRemainder += (short)((long)wp >> 16);
             if (Math.Abs(wheelRemainder) >= 120) {
                 int delta = -Math.Sign(wheelRemainder);

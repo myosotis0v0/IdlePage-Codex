@@ -92,6 +92,20 @@ class Smoke
             Check(rect.Right - rect.Left == 24, "first outside sample collapses without a grace period");
             SendMessage(handle, 0x20A, -120 << 16, 0);
             Check(File.ReadAllText(bookmarkFile) == bookmark, "collapsed ignores wheel");
+            // These are native wheel messages directed only at the test window.
+            var markerPoint = (near.Y << 16) | near.X;
+            Thread.Sleep(130); // Separate detents beyond the production wheel debounce.
+            SendMessage(handle, 0x20A, 120 << 16, markerPoint);
+            Check(body.Visibility == Visibility.Visible && window.FindBookmark(NovelLibrary.Sample.Id)?.Offset == 0,
+                "wheel up on collapsed marker expands and goes back on the first detent");
+            window.Place(host, near, 1, 920);
+            Thread.Sleep(130);
+            SendMessage(handle, 0x20A, -120 << 16, markerPoint);
+            Check(File.ReadAllText(bookmarkFile) == bookmark, "wheel down on expanded marker returns to the next page");
+            Thread.Sleep(130);
+            SendMessage(handle, 0x20A, 120 << 16, (away.Y << 16) | away.X);
+            Check(File.ReadAllText(bookmarkFile) == bookmark, "outside wheel passes through the expanded reader");
+            window.Place(host, away, 1, 950);
             // Move the composer within the same host (side panel / multiline draft),
             // then change both monitor origin and DPI.
             foreach (var scale in new[] { 1d, 1.5d })
