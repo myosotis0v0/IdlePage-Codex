@@ -88,9 +88,8 @@ class Smoke
             Check(ReadingState.Load(bookmarkFile).Books[NovelLibrary.Sample.Id].Offset > 0, "wheel saves next offset");
             var away = new Native.Point { X = 700, Y = 50 };
             window.Place(host, away, 1, 500);
-            window.Place(host, away, 1, 900);
             Native.GetWindowRect(handle, out rect);
-            Check(rect.Right - rect.Left == 24, "leave collapses");
+            Check(rect.Right - rect.Left == 24, "first outside sample collapses without a grace period");
             SendMessage(handle, 0x20A, -120 << 16, 0);
             Check(File.ReadAllText(bookmarkFile) == bookmark, "collapsed ignores wheel");
             // Move the composer within the same host (side panel / multiline draft),
@@ -142,12 +141,16 @@ class Smoke
             }
             ReaderPanel Panel() => window.OwnedWindows.OfType<ReaderPanel>().Single();
             Open(); var panel = Panel(); Click(panel,"书架"); panel.Search.Text = "回归";
+            window.Place(host, away, dpi, 3800, composer);
+            Check(body.Visibility == Visibility.Visible, "open panel holds the reading area");
             Choose(panel, panel.Rows.Items.Cast<PanelRow>().Single());
             Check(panel.Heading.Text == "回归测试","shelf to catalog");
             Choose(panel, panel.Rows.Items.Cast<PanelRow>().Single(r => r.Chapter?.Id == "b"));
             Check(panel.Notice.IsVisible && panel.Notice.Text.Contains("未缓存") && window.CurrentBook == NovelLibrary.Sample,"missing content keeps old position");
             Choose(panel,panel.Rows.Items.Cast<PanelRow>().Single(r => r.Chapter?.Id == "a"));
             Check(window.CurrentBook.Id == "42" && !panel.IsVisible, "cached chapter opens");
+            window.Place(host, away, dpi, 3900, composer);
+            Check(body.Visibility == Visibility.Visible, "pinned chapter stays visible outside");
             Open(); panel = Panel(); Click(panel,"当前书目录");
             Check(((PanelRow)panel.Rows.Items[0]).Resume, "resume comes first");
             Choose(panel,(PanelRow)panel.Rows.Items[0]);

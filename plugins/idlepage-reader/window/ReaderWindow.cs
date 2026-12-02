@@ -50,6 +50,8 @@ internal sealed class ReaderWindow : Window
     nint wheelHandle;
     Native.Rect wheelBounds;
     bool expanded, pinned, concealed, hotkeyRegistered;
+    bool leavePosted;
+    bool CollapseOnLeave => expanded && !pinned && panel == null;
     long since, lastWheel;
     int wheelRemainder;
     double expandedHeight = 24;
@@ -293,12 +295,15 @@ internal sealed class ReaderWindow : Window
         var dx = (cursor.X - x) / scale;
         var aboveBottom = (bottom - cursor.Y) / scale;
         var inside = dx >= 0 && dx <= (expanded ? width : 24) && aboveBottom >= 0 && aboveBottom <= (expanded ? expandedHeight : 20);
-        if ((!expanded && inside) || (expanded && panel == null && !pinned && !inside))
+        if (!expanded && inside)
         {
             if (since == 0) since = now;
-            if (now - since >= (expanded ? 360 : 180)) { Expand(!expanded); since = 0; }
+            if (now - since >= 180) { Expand(true); since = 0; }
         }
-        else since = 0;
+        else {
+            since = 0;
+            if (!inside && CollapseOnLeave) Expand(false);
+        }
         if (expanded) {
             UpdateText(width);
             body.Measure(new Size(width, double.PositiveInfinity));
@@ -342,6 +347,11 @@ internal sealed class ReaderWindow : Window
 
     nint RouteWheel(int code, nint message, nint data)
     {
+        // The transparent gaps between glyphs are part of the reading area.
+        // WPF MouseLeave alone cannot track its outer edge.
+        if (code >= 0 && message == 0x200 && CollapseOnLeave && !leavePosted &&
+            !ContainsPoint(readingBounds, Marshal.PtrToStructure<Native.Point>(data)))
+            leavePosted = Native.PostMessageW(handle, 0x8003, 0, 0);
         if (code >= 0 && message == 0x205 && rightPressed) {
             rightPressed = false;
             Native.PostMessageW(handle, 0x8002, 0, 0);
@@ -361,6 +371,9 @@ internal sealed class ReaderWindow : Window
         }
         return Native.CallNextHookEx(0, code, message, data);
     }
+
+    static bool ContainsPoint(Native.Rect bounds, Native.Point point) =>
+        point.X >= bounds.Left && point.X < bounds.Right && point.Y >= bounds.Top && point.Y < bounds.Bottom;
 
     void ApplyInputStyle()
     {
@@ -382,6 +395,14 @@ internal sealed class ReaderWindow : Window
         if (msg == 0x21) { handled = true; return 3; } // MA_NOACTIVATE
         if (msg == 0x312 && wp == 1) { concealed = !concealed; Follow(); handled = true; }
         if (msg == 0x8002 && IsVisible) { OpenPanel(); handled = true; }
+        if (msg == 0x8003) {
+            leavePosted = false;
+            if (IsVisible && CollapseOnLeave && Native.GetCursorPos(out var cursor) && !ContainsPoint(readingBounds, cursor)) {
+                Expand(false);
+                Follow();
+            }
+            handled = true;
+        }
         if ((msg == 0x8001 || msg == 0x20A) && expanded && IsVisible && panel == null) {
             wheelRemainder += (short)((long)wp >> 16);
             if (Math.Abs(wheelRemainder) >= 120) {
