@@ -11,13 +11,19 @@ using System.Windows.Threading;
 
 internal sealed class ReaderWindow : Window
 {
-    static readonly string[] Pages = [
-        "巷口的钟慢了两分钟。每天下班，她都能赶在最后一声钟响前走到桥上。",
-        "今天桥上多了一把蓝伞，伞下压着一张旧车票。她认得背面那个歪歪扭扭的站名。",
-        "河面上传来船铃。她把票翻过来，发车时间正好是两分钟以后。",
-        "再抬头时，那座拆了十年的小站亮起了一盏灯。"
-    ];
-    readonly Options options;
+    Options options;
+    internal Options Settings => options;
+    internal FontWeight ReaderWeight => body.FontWeight;
+    internal NovelLibrary Library { get; }
+    internal Book CurrentBook { get; private set; } = NovelLibrary.Sample;
+    internal Chapter CurrentChapter { get; private set; } = NovelLibrary.SampleCatalog[0];
+    readonly ReadingPages pages = new();
+    ReadingState state;
+    ReaderPanel? panel;
+    Native.Rect readingBounds, hostBounds;
+    bool rightPressed;
+    long noticeUntil;
+    double layoutWidth;
     readonly ComposerLocator locator = new();
     Task<Rect?>? locating;
     nint lookupHost;
@@ -45,18 +51,31 @@ internal sealed class ReaderWindow : Window
     Native.Rect wheelBounds;
     bool expanded, pinned, concealed, hotkeyRegistered;
     long since, lastWheel;
-    int page, wheelRemainder;
+    int wheelRemainder;
     double expandedHeight = 24;
     KeyGesture? toggle;
 
-    internal ReaderWindow(Options options, EventWaitHandle stop, string? progressPath = null)
+    internal ReaderWindow(Options options, EventWaitHandle stop, string? progressPath = null, NovelLibrary? library = null)
     {
         this.options = options;
         wheelHook = RouteWheel;
         this.stop = stop;
-        progressFile = progressPath ?? Path.Combine(Program.Storage, "sample-position");
-        if (File.Exists(progressFile) && int.TryParse(File.ReadAllText(progressFile), out var saved))
-            page = Math.Clamp(saved, 0, Pages.Length - 1);
+        var directory = progressPath == null ? Program.Storage : Path.GetDirectoryName(progressPath)!;
+        progressFile = Path.Combine(directory, "bookmarks.json");
+        Library = library ?? new NovelLibrary(NovelLibrary.DefaultCache);
+        state = ReadingState.Load(progressFile);
+        var last = Library.Books().FirstOrDefault(b => b.Id == state.LastBook);
+        bool restored = last != null && FindBookmark(last.Id) is {} mark &&
+            Library.Catalog(last.Id).FirstOrDefault(c => c.Id == mark.ChapterId) is {} chapter &&
+            LoadChapter(last, chapter, mark.Offset);
+        if (!restored) {
+            int legacy = 0;
+            try { int.TryParse(File.ReadAllText(progressPath ?? Path.Combine(directory, "sample-position")), out legacy); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            legacy = Math.Clamp(legacy, 0, 3);
+            LoadChapter(NovelLibrary.Sample, NovelLibrary.SampleCatalog[legacy / 2],
+                legacy % 2 == 0 ? 0 : NovelLibrary.Paragraphs[legacy - 1].Length + 1);
+        }
         try { toggle = new KeyGestureConverter().ConvertFromInvariantString(options.ToggleKey) as KeyGesture; }
         catch (Exception e) when (e is ArgumentException or NotSupportedException or FormatException) { }
         Title = "IdlePage Reader";
@@ -72,12 +91,11 @@ internal sealed class ReaderWindow : Window
             Margin = new Thickness(7, 0, 0, 0), HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Bottom, RenderTransform = new TranslateTransform(0, -9),
             Fill = new SolidColorBrush(Color.FromArgb(128, 140, 145, 150)) });
-        body.Text = Pages[page];
-        body.Opacity = Math.Clamp(options.TextOpacity, .1, 1);
+        ApplyStyle(options);
         body.Visibility = Visibility.Collapsed;
         surface.Children.Add(body);
         Content = surface;
-        MouseLeftButtonDown += (_, e) => { if (expanded) { pinned = !pinned; e.Handled = true; } };
+        MouseLeftButtonDown += (_, e) => { if (panel != null) panel.Close(); else if (expanded) { pinned = !pinned; e.Handled = true; } };
         SourceInitialized += (_, _) => {
             handle = new WindowInteropHelper(this).Handle;
             Native.SetWindowLongW(handle, -20, Native.GetWindowLongW(handle, -20) | 0x08000000 | 0x80);
@@ -85,6 +103,102 @@ internal sealed class ReaderWindow : Window
         };
         timer.Tick += (_, _) => Follow();
         Closed += (_, _) => { RemoveWheelHook(); timer.Stop(); };
+    }
+
+    internal Bookmark? FindBookmark(string book) => state.Books.GetValueOrDefault(book);
+
+    bool LoadChapter(Book book, Chapter chapter, int offset)
+    {
+        var text = Library.Content(book.Id, chapter.Id);
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        pages.Load(text, offset); CurrentBook = book; CurrentChapter = chapter;
+        noticeUntil = 0;
+        return true;
+    }
+
+    internal bool ReadChapter(Book book, Chapter chapter, int offset)
+    {
+        if (!LoadChapter(book, chapter, offset)) return false;
+        UpdateText(layoutWidth); Expand(true); pinned = true; SavePosition();
+        return true;
+    }
+
+    void SavePosition()
+    {
+        state.Books[CurrentBook.Id] = new(CurrentChapter.Id, CurrentChapter.Title, pages.Offset, pages.Percent);
+        state = state with { LastBook = CurrentBook.Id };
+        try { ReadingState.Write(progressFile, state); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { ShowNotice("书签保存失败"); }
+    }
+
+    void Turn(int direction)
+    {
+        if (pages.Move(direction)) { noticeUntil = 0; UpdateText(layoutWidth); SavePosition(); return; }
+        var chapters = Library.Catalog(CurrentBook.Id);
+        var at = Array.FindIndex(chapters, c => c.Id == CurrentChapter.Id);
+        var index = at + direction;
+        if (at < 0 || index < 0 || index >= chapters.Length) return;
+        if (!LoadChapter(CurrentBook, chapters[index], direction < 0 ? int.MaxValue : 0)) {
+            ShowNotice($"此章未缓存 · {chapters[index].Title}"); return;
+        }
+        if (direction < 0) pages.LastPage();
+        UpdateText(layoutWidth); SavePosition();
+    }
+
+    void ShowNotice(string message)
+    {
+        body.Text = message; noticeUntil = Environment.TickCount64 + 2200;
+    }
+
+    void UpdateText(double width)
+    {
+        layoutWidth = width;
+        pages.Layout(body, width, options.Lines);
+        if (Environment.TickCount64 >= noticeUntil) body.Text = pages.VisibleText;
+    }
+
+    internal void ApplyStyle(Options value)
+    {
+        options = value with { Lines = Math.Clamp(value.Lines, 1, 6), FontSize = Math.Clamp(value.FontSize, 10, 24),
+            TextWidth = Math.Clamp(value.TextWidth, 160, 900), TextOpacity = Math.Clamp(value.TextOpacity, .1, 1) };
+        body.FontSize = options.FontSize; body.LineHeight = options.FontSize * 1.5;
+        body.Opacity = options.TextOpacity;
+        UpdateText(options.TextWidth);
+    }
+
+    internal bool SaveStyle()
+    {
+        try { ReadingState.Write(Path.Combine(Path.GetDirectoryName(progressFile)!, "settings.json"), options); return true; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { ShowNotice("样式保存失败，请检查本地设置目录"); return false; }
+    }
+
+    internal void OpenPanel()
+    {
+        if (panel != null || !IsVisible) return;
+        Expand(true);
+        var opened = new ReaderPanel(this); panel = opened;
+        bool restoreHost = false;
+        opened.Closing += (_, _) => restoreHost = host != 0 && Native.GetForegroundWindow() == opened.Handle;
+        opened.Closed += (_, _) => {
+            panel = null; since = 0;
+            if (restoreHost && Native.IsWindow(host)) Native.SetForegroundWindow(host);
+        };
+        opened.SizeChanged += (_, _) => PositionPanel();
+        PositionPanel();
+        opened.Show(); opened.Activate(); PositionPanel();
+    }
+
+    internal void PositionPanel()
+    {
+        if (panel == null || !Native.GetWindowRect(handle, out var r)) return;
+        var dpi = Math.Max(1, Native.GetDpiForWindow(handle)) / 96d;
+        var w = (int)Math.Ceiling(panel.Width * dpi);
+        var h = (int)Math.Ceiling((panel.ActualHeight > 1 ? panel.ActualHeight : 100) * dpi);
+        var x = Math.Clamp(r.Left, hostBounds.Left, Math.Max(hostBounds.Left, hostBounds.Right - w));
+        var y = Math.Max(hostBounds.Top, r.Top - h - (int)Math.Round(3 * dpi));
+        if (!panel.IsVisible) { panel.Left = x / dpi; panel.Top = y / dpi; return; }
+        if (Native.GetWindowRect(panel.Handle, out var current) && (current.Left != x || current.Top != y))
+            Native.SetWindowPos(panel.Handle, 0, x,y,0,0,0x15);
     }
 
     internal void BeginTracking()
@@ -119,11 +233,12 @@ internal sealed class ReaderWindow : Window
                 host = foreground;
                 new WindowInteropHelper(this).Owner = host;
             }
-            SetHotkeyActive(host != 0 && foreground == host);
+            SetHotkeyActive(host != 0 && (foreground == host || foreground == panel?.Handle));
         }
         if (host != 0 && !Native.IsWindow(host)) { Application.Current.Shutdown(); return; }
-        if (host == 0 || foreground != host || Native.IsIconic(host) || concealed)
+        if (host == 0 || (foreground != host && foreground != panel?.Handle) || Native.IsIconic(host) || concealed)
         {
+            panel?.Close(); RemoveWheelHook();
             if (IsVisible) Hide();
             pinned = false; Expand(false); since = 0;
             return;
@@ -132,6 +247,7 @@ internal sealed class ReaderWindow : Window
         long now = Environment.TickCount64;
         if (options.FollowComposer && !UpdateComposer(now, bounds))
         {
+            panel?.Close(); RemoveWheelHook();
             if (IsVisible) Hide();
             pinned = false; Expand(false); since = 0;
             return;
@@ -160,6 +276,7 @@ internal sealed class ReaderWindow : Window
 
     internal void Place(Native.Rect bounds, Native.Point cursor, double scale, long now, Rect? composerBounds = null)
     {
+        hostBounds = bounds;
         var available = Math.Max(24, (bounds.Right - bounds.Left) / scale);
         var width = Math.Min(Math.Clamp(options.TextWidth, 160, 900), available);
         if (composerBounds is Rect frame)
@@ -176,13 +293,14 @@ internal sealed class ReaderWindow : Window
         var dx = (cursor.X - x) / scale;
         var aboveBottom = (bottom - cursor.Y) / scale;
         var inside = dx >= 0 && dx <= (expanded ? width : 24) && aboveBottom >= 0 && aboveBottom <= (expanded ? expandedHeight : 20);
-        if ((!expanded && inside) || (expanded && !pinned && !inside))
+        if ((!expanded && inside) || (expanded && panel == null && !pinned && !inside))
         {
             if (since == 0) since = now;
             if (now - since >= (expanded ? 360 : 180)) { Expand(!expanded); since = 0; }
         }
         else since = 0;
         if (expanded) {
+            UpdateText(width);
             body.Measure(new Size(width, double.PositiveInfinity));
             expandedHeight = Math.Max(24, Math.Ceiling(body.DesiredSize.Height) + 4);
         }
@@ -196,20 +314,21 @@ internal sealed class ReaderWindow : Window
         if (!Native.GetWindowRect(handle, out var current) || current.Left != left || current.Top != top ||
             current.Right != left + pixelWidth || current.Bottom != top + pixelHeight)
             Native.SetWindowPos(handle, 0, left, top, pixelWidth, pixelHeight, 0x14);
-        if (expanded && host != 0 && Native.GetWindowRect(handle, out wheelBounds))
+        if (host != 0 && Native.GetWindowRect(handle, out readingBounds))
         {
             // Route only within the text block; all its inter-glyph pixels have zero alpha.
+            wheelBounds = readingBounds;
             wheelBounds.Left += (int)Math.Round(body.Margin.Left * scale);
             wheelBounds.Right = Math.Min(wheelBounds.Right, wheelBounds.Left + (int)Math.Ceiling(body.ActualWidth * scale));
             if (wheelHandle == 0) wheelHandle = Native.SetWindowsHookExW(14, wheelHook, Native.GetModuleHandleW(null), 0);
         }
+        PositionPanel();
     }
 
     void Expand(bool value)
     {
         if (expanded == value) return;
         expanded = value;
-        if (!value) RemoveWheelHook();
         ApplyInputStyle();
         body.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
         wheelRemainder = 0;
@@ -218,15 +337,22 @@ internal sealed class ReaderWindow : Window
     void RemoveWheelHook()
     {
         if (wheelHandle != 0) Native.UnhookWindowsHookEx(wheelHandle);
-        wheelHandle = 0;
+        wheelHandle = 0; rightPressed = false;
     }
 
     nint RouteWheel(int code, nint message, nint data)
     {
-        if (code >= 0 && message == 0x20A && Native.GetForegroundWindow() == host)
+        if (code >= 0 && message == 0x205 && rightPressed) {
+            rightPressed = false;
+            Native.PostMessageW(handle, 0x8002, 0, 0);
+            return 1;
+        }
+        if (code >= 0 && (message == 0x204 || message == 0x20A) && panel == null && Native.GetForegroundWindow() == host)
         {
             var point = Marshal.PtrToStructure<Native.Point>(data);
-            if (point.X >= wheelBounds.Left && point.X < wheelBounds.Right &&
+            if (message == 0x204 && point.X >= readingBounds.Left && point.X < readingBounds.Right &&
+                point.Y >= readingBounds.Top && point.Y < readingBounds.Bottom) { rightPressed = true; return 1; }
+            if (message == 0x20A && expanded && point.X >= wheelBounds.Left && point.X < wheelBounds.Right &&
                 point.Y >= wheelBounds.Top && point.Y < wheelBounds.Bottom)
             {
                 // Post and return immediately so the global input callback never performs I/O.
@@ -255,7 +381,8 @@ internal sealed class ReaderWindow : Window
     {
         if (msg == 0x21) { handled = true; return 3; } // MA_NOACTIVATE
         if (msg == 0x312 && wp == 1) { concealed = !concealed; Follow(); handled = true; }
-        if ((msg == 0x8001 || msg == 0x20A) && expanded && IsVisible) {
+        if (msg == 0x8002 && IsVisible) { OpenPanel(); handled = true; }
+        if ((msg == 0x8001 || msg == 0x20A) && expanded && IsVisible && panel == null) {
             wheelRemainder += (short)((long)wp >> 16);
             if (Math.Abs(wheelRemainder) >= 120) {
                 int delta = -Math.Sign(wheelRemainder);
@@ -263,13 +390,7 @@ internal sealed class ReaderWindow : Window
                 var now = Environment.TickCount64;
                 if (now - lastWheel >= 120) {
                     lastWheel = now;
-                    var next = Math.Clamp(page + delta, 0, Pages.Length - 1);
-                    if (next != page) {
-                        page = next; body.Text = Pages[page];
-                        var temp = progressFile + ".tmp";
-                        File.WriteAllText(temp, page.ToString());
-                        File.Move(temp, progressFile, true);
-                    }
+                    Turn(delta);
                 }
             }
             handled = true;

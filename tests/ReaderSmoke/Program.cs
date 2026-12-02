@@ -2,11 +2,36 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 
 class Smoke
 {
     [DllImport("user32")] static extern nint SendMessage(nint hwnd, uint msg, nint wp, nint lp);
     static void Check(bool pass, string what) { if (!pass) throw new Exception(what); }
+
+    static void Click(ReaderPanel panel, string label)
+    {
+        var button = LogicalTreeHelper.GetChildren(panel).OfType<DependencyObject>()
+            .SelectMany(Descendants).OfType<Button>().First(b => (string)b.Content == label && b.IsVisible);
+        button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+    }
+    static IEnumerable<DependencyObject> Descendants(DependencyObject node)
+    {
+        yield return node;
+        foreach (var child in LogicalTreeHelper.GetChildren(node).OfType<DependencyObject>())
+            foreach (var nested in Descendants(child)) yield return nested;
+    }
+    static void Choose(ReaderPanel p, PanelRow row)
+    {
+        p.Rows.SelectedItem = row;
+        p.Rows.RaiseEvent(new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice,
+            HwndSource.FromHwnd(p.Handle), 0, System.Windows.Input.Key.Enter)
+            { RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent });
+    }
 
     [STAThread] static void Main(string[] args)
     {
@@ -19,12 +44,27 @@ class Smoke
             return;
         }
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-        var before = Native.GetForegroundWindow();
+        if (args is ["--cache-check"]) {
+            var cache = new NovelLibrary(NovelLibrary.DefaultCache);
+            var books = cache.Books().Where(b => b != NovelLibrary.Sample).ToArray();
+            var catalogs = books.Select(b => (b, chapters:cache.Catalog(b.Id))).Where(x => x.chapters.Length > 0).ToList();
+            bool content = catalogs.Any(x => x.chapters.Any(c => cache.Content(x.b.Id, c.Id)?.Length > 0));
+            Console.WriteLine($"Local shelf: {books.Length} books, {catalogs.Count} available catalogs, cached text readable: {content}"); return;
+        }
+
         using var stop = new EventWaitHandle(false, EventResetMode.AutoReset);
         var dir = Directory.CreateTempSubdirectory("IdlePageSmoke");
         try {
             string path = Path.Combine(dir.FullName, "progress");
-            var window = new ReaderWindow(new Options(0, .5, 360), stop, path);
+            void Entry(string key, string kind, object value) {
+                var name = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key))) + ".json";
+                File.WriteAllText(Path.Combine(dir.FullName, name), JsonSerializer.Serialize(new {version=1,key,kind,value}));
+            }
+            Entry("shelf:qidian","shelf",new {books=new[]{new {id="42",title="回归测试"}}});
+            Entry("catalog:42","catalog",new {catalog=new {chapters=new[]{new {id="a",title="第一章",volume="上卷"},new {id="b",title="第二章",volume="下卷"}}}});
+            Entry("chapter:42:a","chapter",new {text=string.Concat(Enumerable.Repeat("从这里开始。",60))});
+            var lib = new NovelLibrary(dir.FullName);
+            var window = new ReaderWindow(new Options(0, .5, 360), stop, path, lib);
             var surface = (System.Windows.Controls.Grid)window.Content;
             var body = surface.Children.OfType<System.Windows.Controls.TextBlock>().Single();
             Check(surface.Background is null && body.Background is null, "no painted background behind text");
@@ -39,14 +79,16 @@ class Smoke
             Check(rect.Right - rect.Left == 360 && (Native.GetWindowLongW(handle,-20) & 0x20) == 0, "hover expansion");
             Check(SendMessage(handle, 0x21, 0, 0) == 3, "no activation on mouse");
             SendMessage(handle, 0x8001, -120 << 16, 0);
-            Check(File.ReadAllText(path) == "1", "wheel saves next segment");
+            var bookmarkFile = Path.Combine(dir.FullName, "bookmarks.json");
+            string bookmark = File.ReadAllText(bookmarkFile);
+            Check(ReadingState.Load(bookmarkFile).Books[NovelLibrary.Sample.Id].Offset > 0, "wheel saves next offset");
             var away = new Native.Point { X = 700, Y = 50 };
             window.Place(host, away, 1, 500);
             window.Place(host, away, 1, 900);
             Native.GetWindowRect(handle, out rect);
             Check(rect.Right - rect.Left == 24, "leave collapses");
             SendMessage(handle, 0x20A, -120 << 16, 0);
-            Check(File.ReadAllText(path) == "1", "collapsed ignores wheel");
+            Check(File.ReadAllText(bookmarkFile) == bookmark, "collapsed ignores wheel");
             // Move the composer within the same host (side panel / multiline draft),
             // then change both monitor origin and DPI.
             foreach (var scale in new[] { 1d, 1.5d })
@@ -89,9 +131,44 @@ class Smoke
             Native.GetWindowRect(handle, out rect);
             Check(rect.Left == initial.Left + 80 && rect.Bottom == initial.Bottom - 32 &&
                   rect.Right - rect.Left == initial.Right - initial.Left, "expanded reader follows moved composer");
-            Check(Native.GetForegroundWindow() == before, "foreground preserved");
+            Check(Native.GetForegroundWindow() != handle, "reading overlay never takes focus");
+            void Open() {
+                SendMessage(handle,0x8002,0,0);
+                Check(window.OwnedWindows.OfType<ReaderPanel>().Single().IsVisible,"owned menu opened");
+            }
+            ReaderPanel Panel() => window.OwnedWindows.OfType<ReaderPanel>().Single();
+            Open(); var panel = Panel(); Click(panel,"书架"); panel.Search.Text = "回归";
+            Choose(panel, panel.Rows.Items.Cast<PanelRow>().Single());
+            Check(panel.Heading.Text == "回归测试","shelf to catalog");
+            Choose(panel, panel.Rows.Items.Cast<PanelRow>().Single(r => r.Chapter?.Id == "b"));
+            Check(panel.Notice.IsVisible && panel.Notice.Text.Contains("未缓存") && window.CurrentBook == NovelLibrary.Sample,"missing content keeps old position");
+            Choose(panel,panel.Rows.Items.Cast<PanelRow>().Single(r => r.Chapter?.Id == "a"));
+            Check(window.CurrentBook.Id == "42" && !panel.IsVisible, "cached chapter opens");
+            Open(); panel = Panel(); Click(panel,"当前书目录");
+            Check(((PanelRow)panel.Rows.Items[0]).Resume, "resume comes first");
+            Choose(panel,(PanelRow)panel.Rows.Items[0]);
+            Open(); panel = Panel(); Click(panel,"阅读样式…");
+            var sliders = Descendants(panel).OfType<Slider>().ToArray();
+            sliders[1].Value=1; sliders[0].Value=180;
+            Check(window.Settings.Lines == 1 && window.Settings.TextWidth == 180,"live style");
+            Click(panel,"取消"); Check(window.Settings.Lines == 2 && window.Settings.TextWidth == 360,"cancel restores");
+            Open(); panel = Panel(); Click(panel,"阅读样式…"); Descendants(panel).OfType<Slider>().First().Value=220;
+            Click(panel,"完成");
+            Check(JsonSerializer.Deserialize<Options>(File.ReadAllText(Path.Combine(dir.FullName,"settings.json"))).TextWidth == 220,"style persisted");
             window.Close();
+            var restored = new ReaderWindow(new Options(),stop,path,lib);
+            Check(restored.CurrentBook.Id == "42" && restored.CurrentChapter.Id == "a","per-book restart");
+            restored.Close();
+            var paging = new ReadingPages();
+            var sample = string.Concat(Enumerable.Repeat("测试🙂á第 123 段。",20));
+            foreach (int lines in new[] {1,2,6}) {
+                paging.Load(sample,0); paging.Layout(body,180,lines);
+                var chunks = new List<string>();
+                do { chunks.Add(paging.VisibleText); } while (paging.Move(1));
+                Check(string.Concat(chunks) == sample && chunks.Count > 1,"no lost glyphs");
+                for (int i = chunks.Count-2; i>=0; i--) Check(paging.Move(-1) && paging.VisibleText==chunks[i],"reverse page symmetry");
+            }
         } finally { dir.Delete(true); }
-        Console.WriteLine("PASS: transparent marker, hover, wheel, progress, collapse, focus and stable composer tracking.");
+        Console.WriteLine("PASS: transparent marker, hover, wheel, progress, collapse, focus, stable composer tracking, library navigation, style preview, bookmarks and pagination.");
     }
 }

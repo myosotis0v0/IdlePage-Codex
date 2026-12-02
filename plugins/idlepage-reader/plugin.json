@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "idlepage-reader",
-  "version": "0.1.3",
-  "description": "A transparent sample novel reader for the Windows Codex desktop.",
+  "version": "0.2.0",
+  "description": "A transparent novel reader with a bookshelf for the Windows Codex desktop.",
   "author": {
     "name": "myosotis0v0"
   },

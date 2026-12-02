@@ -3,7 +3,7 @@ using System.Text.Json;
 using System.Windows;
 
 internal sealed record Options(double AnchorX = .41, double AnchorY = .86, double TextWidth = 400,
-    double TextOpacity = .86, string ToggleKey = "Ctrl+Alt+H", bool FollowComposer = true);
+    double TextOpacity = .86, string ToggleKey = "Ctrl+Alt+H", bool FollowComposer = true, int Lines = 2, double FontSize = 14);
 
 internal static class Program
 {

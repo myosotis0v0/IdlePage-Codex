@@ -5,6 +5,7 @@ internal static class Native
     [StructLayout(LayoutKind.Sequential)] internal struct Rect { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] internal struct Point { public int X, Y; }
     [DllImport("user32")] internal static extern nint GetForegroundWindow();
+    [DllImport("user32")] internal static extern bool SetForegroundWindow(nint hwnd);
     [DllImport("user32")] internal static extern uint GetWindowThreadProcessId(nint hwnd, out int pid);
     [DllImport("user32")] internal static extern bool GetWindowRect(nint hwnd, out Rect bounds);
     [DllImport("user32")] internal static extern bool GetCursorPos(out Point point);

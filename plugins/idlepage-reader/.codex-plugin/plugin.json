@@ -1,7 +1,7 @@
 {
   "name": "idlepage-reader",
-  "version": "0.1.3",
-  "description": "Read sample novel passages in a transparent Windows overlay.",
+  "version": "0.2.0",
+  "description": "Browse cached novels and read in a transparent Windows overlay.",
   "skills": "./skills/",
   "interface": {
     "displayName": "余页",
