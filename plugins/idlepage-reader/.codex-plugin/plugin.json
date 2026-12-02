@@ -1,0 +1,10 @@
+{
+  "name": "idlepage-reader",
+  "version": "0.1.0",
+  "description": "Read sample novel passages in a transparent Windows overlay.",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "余页",
+    "shortDescription": "悬停阅读，移开收起"
+  }
+}

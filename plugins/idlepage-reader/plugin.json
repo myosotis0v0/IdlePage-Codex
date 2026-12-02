@@ -1,0 +1,18 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "idlepage-reader",
+  "version": "0.1.0",
+  "description": "A transparent sample novel reader for the Windows Codex desktop.",
+  "author": {
+    "name": "myosotis0v0"
+  },
+  "extensions": {
+    "com.openai": {
+      "requires_local_executor": true,
+      "interface": {
+        "displayName": "余页",
+        "shortDescription": "悬停阅读，移开收起"
+      }
+    }
+  }
+}
