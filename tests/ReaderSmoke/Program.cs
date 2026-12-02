@@ -28,8 +28,7 @@ class Smoke
             var surface = (System.Windows.Controls.Grid)window.Content;
             var body = surface.Children.OfType<System.Windows.Controls.TextBlock>().Single();
             Check(surface.Background is null && body.Background is null, "no painted background behind text");
-            window.BeginTracking();
-            var handle = new WindowInteropHelper(window).Handle;
+            var handle = new WindowInteropHelper(window).EnsureHandle();
             var host = new Native.Rect { Right = 800, Bottom = 600 };
             var near = new Native.Point { X = 10, Y = 300 };
             window.Place(host, near, 1, 100);
@@ -61,9 +60,38 @@ class Smoke
                           Math.Abs(rect.Bottom + 4 * scale - frame.Top) <= 1, "marker follows composer in screen pixels");
                 }
             }
+            // Allow WPF to finish arranging between follow ticks, as on the desktop.
+            var dpi = Native.GetDpiForWindow(handle) / 96d;
+            var composer = new Rect(150, 480, 650, 100);
+            var hover = new Native.Point { X = 152, Y = 468 };
+            host = new Native.Rect { Right = 1000, Bottom = 800 };
+            void Tick(long now) {
+                window.Place(host, hover, dpi, now, composer);
+                window.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, () => { });
+            }
+            Tick(1500); Tick(1750);
+            var sizes = 0;
+            HwndSource.FromHwnd(handle)!.AddHook((nint h, int msg, nint wp, nint lp, ref bool handled) => {
+                if (msg == 5) sizes++;
+                return 0;
+            });
+            Native.GetWindowRect(handle, out var initial);
+            for (int tick = 1; tick <= 30; tick++) {
+                Tick(1750 + 60 * tick);
+                Native.GetWindowRect(handle, out rect);
+                Check(rect.Equals(initial), $"stationary reader moved at {dpi:P0}: {initial.Top}/{initial.Bottom} -> {rect.Top}/{rect.Bottom}");
+            }
+            Check(sizes == 0, $"stationary reader resized {sizes} times at {dpi:P0}");
+            Check(initial.Bottom == (int)Math.Round(composer.Top - 4 * dpi), "expanded bottom aligned in pixels");
+            composer.Offset(80, -32);
+            hover.X += 80; hover.Y -= 32;
+            Tick(3700);
+            Native.GetWindowRect(handle, out rect);
+            Check(rect.Left == initial.Left + 80 && rect.Bottom == initial.Bottom - 32 &&
+                  rect.Right - rect.Left == initial.Right - initial.Left, "expanded reader follows moved composer");
             Check(Native.GetForegroundWindow() == before, "foreground preserved");
             window.Close();
         } finally { dir.Delete(true); }
-        Console.WriteLine("PASS: transparent marker, hover, wheel, progress, collapse and focus.");
+        Console.WriteLine("PASS: transparent marker, hover, wheel, progress, collapse, focus and stable composer tracking.");
     }
 }

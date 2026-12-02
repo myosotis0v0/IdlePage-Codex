@@ -46,6 +46,7 @@ internal sealed class ReaderWindow : Window
     bool expanded, pinned, concealed, hotkeyRegistered;
     long since, lastWheel;
     int page, wheelRemainder;
+    double expandedHeight = 24;
     KeyGesture? toggle;
 
     internal ReaderWindow(Options options, EventWaitHandle stop, string? progressPath = null)
@@ -174,21 +175,27 @@ internal sealed class ReaderWindow : Window
             x = Math.Clamp(anchor.Left - 7 * scale, bounds.Left, Math.Max(bounds.Left, bounds.Right - width * scale));
         var dx = (cursor.X - x) / scale;
         var aboveBottom = (bottom - cursor.Y) / scale;
-        var inside = dx >= 0 && dx <= (expanded ? width : 24) && aboveBottom >= 0 && aboveBottom <= (expanded ? Height : 20);
+        var inside = dx >= 0 && dx <= (expanded ? width : 24) && aboveBottom >= 0 && aboveBottom <= (expanded ? expandedHeight : 20);
         if ((!expanded && inside) || (expanded && !pinned && !inside))
         {
             if (since == 0) since = now;
             if (now - since >= (expanded ? 360 : 180)) { Expand(!expanded); since = 0; }
         }
         else since = 0;
-        Width = expanded ? width : 24;
         if (expanded) {
-            body.Measure(new Size(Width, double.PositiveInfinity));
-            Height = Math.Max(24, Math.Ceiling(body.DesiredSize.Height) + 4);
-        } else Height = 20;
+            body.Measure(new Size(width, double.PositiveInfinity));
+            expandedHeight = Math.Max(24, Math.Ceiling(body.DesiredSize.Height) + 4);
+        }
         if (!IsVisible) { Show(); ApplyInputStyle(); }
-        Native.SetWindowPos(handle, 0, (int)Math.Round(x), (int)Math.Max(bounds.Top, Math.Round(bottom - Height * scale)),
-            (int)Math.Ceiling(Width * scale), (int)Math.Ceiling(Height * scale), 0x14);
+        // Give the HWND one integer rectangle. WPF Width/Height setters would
+        // resize it again with different rounding on fractional-DPI displays.
+        var pixelWidth = (int)Math.Ceiling((expanded ? width : 24) * scale);
+        var pixelHeight = (int)Math.Ceiling((expanded ? expandedHeight : 20) * scale);
+        var left = (int)Math.Round(x);
+        var top = Math.Max(bounds.Top, (int)Math.Round(bottom) - pixelHeight);
+        if (!Native.GetWindowRect(handle, out var current) || current.Left != left || current.Top != top ||
+            current.Right != left + pixelWidth || current.Bottom != top + pixelHeight)
+            Native.SetWindowPos(handle, 0, left, top, pixelWidth, pixelHeight, 0x14);
         if (expanded && host != 0 && Native.GetWindowRect(handle, out wheelBounds))
         {
             // Route only within the text block; all its inter-glyph pixels have zero alpha.
