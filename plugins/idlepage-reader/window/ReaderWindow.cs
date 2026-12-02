@@ -27,12 +27,14 @@ internal sealed class ReaderWindow : Window
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(60) };
     readonly Grid surface = new();
     readonly TextBlock body = new() {
-        FontFamily = new FontFamily("Segoe UI, Microsoft YaHei UI"), FontSize = 14,
-        FontWeight = FontWeight.FromOpenTypeWeight(430),
+        FontFamily = new FontFamily("Segoe UI, Noto Sans SC, Microsoft YaHei UI"), FontSize = 14,
+        // WPF selects a discrete face for this variable font. This weight matches
+        // the CJK strokes of the Chromium activity label in the desktop composite.
+        FontWeight = FontWeight.FromOpenTypeWeight(450),
         Language = System.Windows.Markup.XmlLanguage.GetLanguage("zh-CN"),
         LineHeight = 21, LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
-        // White at ~50% effective opacity over the sampled #181818 background.
-        Foreground = new SolidColorBrush(Color.FromArgb(148, 255, 255, 255)), TextWrapping = TextWrapping.Wrap,
+        // Calibrated on a displayed layered window; offscreen rendering is darker.
+        Foreground = new SolidColorBrush(Color.FromArgb(103, 255, 255, 255)), TextWrapping = TextWrapping.Wrap,
         VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left,
         Margin = new Thickness(24, 0, 4, 0)
     };
