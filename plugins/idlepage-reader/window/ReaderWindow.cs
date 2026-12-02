@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -17,18 +18,29 @@ internal sealed class ReaderWindow : Window
         "再抬头时，那座拆了十年的小站亮起了一盏灯。"
     ];
     readonly Options options;
+    readonly ComposerLocator locator = new();
+    Task<Rect?>? locating;
+    nint lookupHost;
+    long nextLookup;
+    Rect? composer;
     readonly EventWaitHandle stop;
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(60) };
     readonly Grid surface = new();
     readonly TextBlock body = new() {
-        FontFamily = new FontFamily("Microsoft YaHei UI"), FontSize = 15,
-        Foreground = Brushes.Gainsboro, TextWrapping = TextWrapping.Wrap,
+        FontFamily = new FontFamily("Segoe UI, Microsoft YaHei UI"), FontSize = 14,
+        FontWeight = FontWeight.FromOpenTypeWeight(430),
+        Language = System.Windows.Markup.XmlLanguage.GetLanguage("zh-CN"),
+        LineHeight = 21, LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
+        // White at ~50% effective opacity over the sampled #181818 background.
+        Foreground = new SolidColorBrush(Color.FromArgb(148, 255, 255, 255)), TextWrapping = TextWrapping.Wrap,
         VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left,
-        Margin = new Thickness(24, 0, 4, 0),
-        Background = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0))
+        Margin = new Thickness(24, 0, 4, 0)
     };
     readonly string progressFile;
     nint handle, host, lastForeground;
+    readonly Native.MouseHook wheelHook;
+    nint wheelHandle;
+    Native.Rect wheelBounds;
     bool expanded, pinned, concealed, hotkeyRegistered;
     long since, lastWheel;
     int page, wheelRemainder;
@@ -37,6 +49,7 @@ internal sealed class ReaderWindow : Window
     internal ReaderWindow(Options options, EventWaitHandle stop, string? progressPath = null)
     {
         this.options = options;
+        wheelHook = RouteWheel;
         this.stop = stop;
         progressFile = progressPath ?? Path.Combine(Program.Storage, "sample-position");
         if (File.Exists(progressFile) && int.TryParse(File.ReadAllText(progressFile), out var saved))
@@ -54,7 +67,8 @@ internal sealed class ReaderWindow : Window
         Width = 24; Height = 20;
         surface.Children.Add(new Rectangle { Width = 10, Height = 2, RadiusX = 1, RadiusY = 1,
             Margin = new Thickness(7, 0, 0, 0), HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Center, Fill = new SolidColorBrush(Color.FromArgb(128, 140, 145, 150)) });
+            VerticalAlignment = VerticalAlignment.Bottom, RenderTransform = new TranslateTransform(0, -9),
+            Fill = new SolidColorBrush(Color.FromArgb(128, 140, 145, 150)) });
         body.Text = Pages[page];
         body.Opacity = Math.Clamp(options.TextOpacity, .1, 1);
         body.Visibility = Visibility.Collapsed;
@@ -67,6 +81,7 @@ internal sealed class ReaderWindow : Window
             HwndSource.FromHwnd(handle)!.AddHook(HandleMessage);
         };
         timer.Tick += (_, _) => Follow();
+        Closed += (_, _) => { RemoveWheelHook(); timer.Stop(); };
     }
 
     internal void BeginTracking()
@@ -111,21 +126,53 @@ internal sealed class ReaderWindow : Window
             return;
         }
         if (!Native.GetWindowRect(host, out var bounds) || !Native.GetCursorPos(out var cursor)) return;
-        Place(bounds, cursor, Math.Max(1, Native.GetDpiForWindow(host)) / 96d, Environment.TickCount64);
+        long now = Environment.TickCount64;
+        if (options.FollowComposer && !UpdateComposer(now, bounds))
+        {
+            if (IsVisible) Hide();
+            pinned = false; Expand(false); since = 0;
+            return;
+        }
+        Place(bounds, cursor, Math.Max(1, Native.GetDpiForWindow(host)) / 96d, now, composer);
     }
 
-    internal void Place(Native.Rect bounds, Native.Point cursor, double scale, long now)
+    bool UpdateComposer(long now, Native.Rect bounds)
+    {
+        if (lookupHost != host) composer = null;
+        if (locating is { IsCompleted: true })
+        {
+            composer = lookupHost == host && locating.IsCompletedSuccessfully ? locating.Result : null;
+            locating = null;
+            nextLookup = now + (composer.HasValue ? 100 : 400);
+        }
+        if (locating is null && (lookupHost != host || now >= nextLookup))
+        {
+            lookupHost = host;
+            var window = host;
+            locating = Task.Run(() => locator.Locate(window));
+        }
+        return composer is Rect r && r.Left >= bounds.Left - 1 && r.Top >= bounds.Top &&
+               r.Right <= bounds.Right + 1 && r.Top < bounds.Bottom;
+    }
+
+    internal void Place(Native.Rect bounds, Native.Point cursor, double scale, long now, Rect? composerBounds = null)
     {
         var available = Math.Max(24, (bounds.Right - bounds.Left) / scale);
         var width = Math.Min(Math.Clamp(options.TextWidth, 160, 900), available);
+        if (composerBounds is Rect frame)
+            width = Math.Min(width, Math.Max(24, frame.Width / scale));
         // Keep the marker stationary while expanding, including near the right edge.
         var x = Math.Min(bounds.Left + (bounds.Right - bounds.Left) * Math.Clamp(options.AnchorX, 0, 1), bounds.Right - width * scale);
         var center = Math.Clamp(bounds.Top + (bounds.Bottom - bounds.Top) * Math.Clamp(options.AnchorY, 0, 1),
             bounds.Top + Math.Min(40 * scale, (bounds.Bottom - bounds.Top) / 2d),
             bounds.Bottom - Math.Min(40 * scale, (bounds.Bottom - bounds.Top) / 2d));
+        // Keep the lower edge fixed so expansion grows upwards, clear of input.
+        var bottom = composerBounds?.Top - 4 * scale ?? center + 10 * scale;
+        if (composerBounds is Rect anchor)
+            x = Math.Clamp(anchor.Left - 7 * scale, bounds.Left, Math.Max(bounds.Left, bounds.Right - width * scale));
         var dx = (cursor.X - x) / scale;
-        var dy = Math.Abs(cursor.Y - center) / scale;
-        var inside = dx >= 0 && dx <= (expanded ? width : 24) && dy <= (expanded ? Height / 2 : 10);
+        var aboveBottom = (bottom - cursor.Y) / scale;
+        var inside = dx >= 0 && dx <= (expanded ? width : 24) && aboveBottom >= 0 && aboveBottom <= (expanded ? Height : 20);
         if ((!expanded && inside) || (expanded && !pinned && !inside))
         {
             if (since == 0) since = now;
@@ -138,17 +185,46 @@ internal sealed class ReaderWindow : Window
             Height = Math.Max(24, Math.Ceiling(body.DesiredSize.Height) + 4);
         } else Height = 20;
         if (!IsVisible) { Show(); ApplyInputStyle(); }
-        Native.SetWindowPos(handle, 0, (int)x, (int)(center - Height * scale / 2),
+        Native.SetWindowPos(handle, 0, (int)Math.Round(x), (int)Math.Max(bounds.Top, Math.Round(bottom - Height * scale)),
             (int)Math.Ceiling(Width * scale), (int)Math.Ceiling(Height * scale), 0x14);
+        if (expanded && host != 0 && Native.GetWindowRect(handle, out wheelBounds))
+        {
+            // Route only within the text block; all its inter-glyph pixels have zero alpha.
+            wheelBounds.Left += (int)Math.Round(body.Margin.Left * scale);
+            wheelBounds.Right = Math.Min(wheelBounds.Right, wheelBounds.Left + (int)Math.Ceiling(body.ActualWidth * scale));
+            if (wheelHandle == 0) wheelHandle = Native.SetWindowsHookExW(14, wheelHook, Native.GetModuleHandleW(null), 0);
+        }
     }
 
     void Expand(bool value)
     {
         if (expanded == value) return;
         expanded = value;
+        if (!value) RemoveWheelHook();
         ApplyInputStyle();
         body.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
         wheelRemainder = 0;
+    }
+
+    void RemoveWheelHook()
+    {
+        if (wheelHandle != 0) Native.UnhookWindowsHookEx(wheelHandle);
+        wheelHandle = 0;
+    }
+
+    nint RouteWheel(int code, nint message, nint data)
+    {
+        if (code >= 0 && message == 0x20A && Native.GetForegroundWindow() == host)
+        {
+            var point = Marshal.PtrToStructure<Native.Point>(data);
+            if (point.X >= wheelBounds.Left && point.X < wheelBounds.Right &&
+                point.Y >= wheelBounds.Top && point.Y < wheelBounds.Bottom)
+            {
+                // Post and return immediately so the global input callback never performs I/O.
+                if (Native.PostMessageW(handle, 0x8001, Marshal.ReadInt32(data, 8), 0)) return 1;
+            }
+        }
+        return Native.CallNextHookEx(0, code, message, data);
     }
 
     void ApplyInputStyle()
@@ -170,7 +246,7 @@ internal sealed class ReaderWindow : Window
     {
         if (msg == 0x21) { handled = true; return 3; } // MA_NOACTIVATE
         if (msg == 0x312 && wp == 1) { concealed = !concealed; Follow(); handled = true; }
-        if (msg == 0x20A && expanded && IsVisible) {
+        if ((msg == 0x8001 || msg == 0x20A) && expanded && IsVisible) {
             wheelRemainder += (short)((long)wp >> 16);
             if (Math.Abs(wheelRemainder) >= 120) {
                 int delta = -Math.Sign(wheelRemainder);

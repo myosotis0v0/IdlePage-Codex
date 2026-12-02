@@ -1,6 +1,6 @@
 {
   "name": "idlepage-reader",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Read sample novel passages in a transparent Windows overlay.",
   "skills": "./skills/",
   "interface": {

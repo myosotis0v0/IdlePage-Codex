@@ -8,8 +8,16 @@ class Smoke
     [DllImport("user32")] static extern nint SendMessage(nint hwnd, uint msg, nint wp, nint lp);
     static void Check(bool pass, string what) { if (!pass) throw new Exception(what); }
 
-    [STAThread] static void Main()
+    [STAThread] static void Main(string[] args)
     {
+        if (args is ["--locate", var handleText])
+        {
+            var hwnd = (nint)long.Parse(handleText);
+            var frame = Task.Run(() => new ComposerLocator().Locate(hwnd)).GetAwaiter().GetResult();
+            Check(frame.HasValue, "visible Codex composer");
+            Console.WriteLine(frame.Value);
+            return;
+        }
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         var before = Native.GetForegroundWindow();
         using var stop = new EventWaitHandle(false, EventResetMode.AutoReset);
@@ -17,6 +25,9 @@ class Smoke
         try {
             string path = Path.Combine(dir.FullName, "progress");
             var window = new ReaderWindow(new Options(0, .5, 360), stop, path);
+            var surface = (System.Windows.Controls.Grid)window.Content;
+            var body = surface.Children.OfType<System.Windows.Controls.TextBlock>().Single();
+            Check(surface.Background is null && body.Background is null, "no painted background behind text");
             window.BeginTracking();
             var handle = new WindowInteropHelper(window).Handle;
             var host = new Native.Rect { Right = 800, Bottom = 600 };
@@ -28,7 +39,7 @@ class Smoke
             Native.GetWindowRect(handle, out rect);
             Check(rect.Right - rect.Left == 360 && (Native.GetWindowLongW(handle,-20) & 0x20) == 0, "hover expansion");
             Check(SendMessage(handle, 0x21, 0, 0) == 3, "no activation on mouse");
-            SendMessage(handle, 0x20A, -120 << 16, 0);
+            SendMessage(handle, 0x8001, -120 << 16, 0);
             Check(File.ReadAllText(path) == "1", "wheel saves next segment");
             var away = new Native.Point { X = 700, Y = 50 };
             window.Place(host, away, 1, 500);
@@ -37,6 +48,19 @@ class Smoke
             Check(rect.Right - rect.Left == 24, "leave collapses");
             SendMessage(handle, 0x20A, -120 << 16, 0);
             Check(File.ReadAllText(path) == "1", "collapsed ignores wheel");
+            // Move the composer within the same host (side panel / multiline draft),
+            // then change both monitor origin and DPI.
+            foreach (var scale in new[] { 1d, 1.5d })
+            {
+                host = new Native.Rect { Left = -1200, Top = -200, Right = 800, Bottom = 600 };
+                foreach (var frame in new[] { new Rect(-800,400,720,100), new Rect(-620,320,540,180) })
+                {
+                    window.Place(host, away, scale, 1000, frame);
+                    Native.GetWindowRect(handle, out rect);
+                    Check(Math.Abs(rect.Left + 7 * scale - frame.Left) <= 1 &&
+                          Math.Abs(rect.Bottom + 4 * scale - frame.Top) <= 1, "marker follows composer in screen pixels");
+                }
+            }
             Check(Native.GetForegroundWindow() == before, "foreground preserved");
             window.Close();
         } finally { dir.Delete(true); }
