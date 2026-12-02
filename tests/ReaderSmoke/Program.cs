@@ -44,6 +44,10 @@ class Smoke
             return;
         }
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        if (args is ["--render-panels", var destination]) {
+            PanelRendering.Verify(destination);
+            return;
+        }
         if (args is ["--cache-check"]) {
             var cache = new NovelLibrary(NovelLibrary.DefaultCache);
             var books = cache.Books().Where(b => b != NovelLibrary.Sample).ToArray();

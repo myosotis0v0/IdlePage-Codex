@@ -3,9 +3,10 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 
-internal sealed record PanelRow(string Label, string Search, Book? Book = null, Chapter? Chapter = null, bool Resume = false)
+internal sealed record PanelRow(string Label, string Search, Book? Book = null, Chapter? Chapter = null, bool Resume = false, string Detail = "")
 {
     public bool Selectable => Book != null || Chapter != null;
+    public string Description => Detail.Length == 0 ? Label : $"{Label} · {Detail}";
 }
 
 internal partial class ReaderPanel : Window
@@ -24,7 +25,6 @@ internal partial class ReaderPanel : Window
         this.reader = reader; original = reader.Settings;
         InitializeComponent();
         FontWeight = reader.ReaderWeight;
-        FontSize = original.FontSize;
         Owner = reader;
         WindowStartupLocation = WindowStartupLocation.Manual;
         Closed += (_, _) => { if (!committed && editing) reader.ApplyStyle(original); };
@@ -34,7 +34,9 @@ internal partial class ReaderPanel : Window
             else if (e.Key == Key.Enter && BrowsePane.IsVisible && Rows.SelectedItem is PanelRow row) {
                 Choose(row); e.Handled = true;
             } else if (e.Key == Key.Down && Search.IsKeyboardFocused && Rows.Items.Count > 0) {
-                Rows.Focus(); Rows.SelectedIndex = 0; e.Handled = true;
+                if (Rows.SelectedItem != null && Rows.ItemContainerGenerator.ContainerFromItem(Rows.SelectedItem) is ListBoxItem item)
+                    item.Focus();
+                e.Handled = true;
             }
         };
         Width = 168;
@@ -54,20 +56,20 @@ internal partial class ReaderPanel : Window
             selectedBook = reader.CurrentBook.Id;
             foreach (var item in reader.Library.Books()) {
                 var mark = reader.FindBookmark(item.Id);
-                entries.Add(new(mark == null ? item.Title : $"{item.Title} · {mark.Title}", item.Title, Book: item));
+                entries.Add(new(item.Title, item.Title, Book: item, Detail: mark?.Title ?? ""));
             }
         } else {
             var chapters = reader.Library.Catalog(book.Id);
             var mark = reader.FindBookmark(book.Id);
             if (mark != null && chapters.FirstOrDefault(c => c.Id == mark.ChapterId) is {} resume)
-                entries.Add(new($"继续阅读 · {resume.Title} · {mark.Percent}%", resume.Title, Chapter:resume, Resume:true));
+                entries.Add(new($"继续阅读 · {resume.Title}", resume.Title, Chapter:resume, Resume:true, Detail:$"{mark.Percent}%"));
             string? volume = null;
             for (int i = 0; i < chapters.Length; i++) {
                 var c = chapters[i];
                 if (volume != c.Volume && c.Volume.Length > 0) entries.Add(new(c.Volume,c.Volume));
                 volume = c.Volume;
-                var label = c.Title + (book.Id == reader.CurrentBook.Id && c.Id == reader.CurrentChapter.Id ? " · 当前章" : "");
-                entries.Add(new(label, $"{i+1} {c.Title} {volume}", Chapter:c));
+                var detail = book.Id == reader.CurrentBook.Id && c.Id == reader.CurrentChapter.Id ? "当前章" : "";
+                entries.Add(new(c.Title, $"{i+1} {c.Title} {volume}", Chapter:c, Detail:detail));
             }
         }
         Search.Clear(); Filter(); Search.Focus(); reader.PositionPanel();
@@ -120,15 +122,20 @@ internal partial class ReaderPanel : Window
     }
     void AddSlider(string name, double min, double max, double step, double value, string unit)
     {
-        var label = new TextBlock { Text = $"{name}　{value:0}{unit}" };
-        var slider = new Slider { Minimum=min, Maximum=max, TickFrequency=step, IsSnapToTickEnabled=true, Value=value, Margin=new Thickness(0,2,0,5) };
+        var header = new DockPanel();
+        var readout = new TextBlock { Text = $"{value:0}{unit}", FontSize = 12,
+            Foreground = (System.Windows.Media.Brush)FindResource("Accent") };
+        DockPanel.SetDock(readout,Dock.Right);
+        header.Children.Add(readout);
+        header.Children.Add(new TextBlock { Text = name });
+        var slider = new Slider { Minimum=min, Maximum=max, TickFrequency=step, IsSnapToTickEnabled=true, Value=value, Margin=new Thickness(0,1,0,6) };
         System.Windows.Automation.AutomationProperties.SetName(slider, name);
         slider.ValueChanged += (_,_) => {
-            label.Text = $"{name}　{slider.Value:0}{unit}";
+            readout.Text = $"{slider.Value:0}{unit}";
             if (editing) reader.ApplyStyle(original with { TextWidth=sliders[0].Value, Lines=(int)sliders[1].Value,
                 FontSize=sliders[2].Value, TextOpacity=sliders[3].Value/100 });
         };
-        sliders.Add(slider); Controls.Children.Add(label); Controls.Children.Add(slider);
+        sliders.Add(slider); Controls.Children.Add(header); Controls.Children.Add(slider);
     }
     void DefaultClick(object sender, RoutedEventArgs e)
     {
