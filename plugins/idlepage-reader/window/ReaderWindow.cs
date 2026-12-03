@@ -276,7 +276,7 @@ internal sealed class ReaderWindow : Window
     internal void OpenPanel()
     {
         if (panel != null || !IsVisible) return;
-        Expand(true);
+        Expand(false);
         var opened = new ReaderPanel(this, host); panel = opened;
         var owner = host;
         opened.Closing += (_, _) => {
@@ -304,7 +304,7 @@ internal sealed class ReaderWindow : Window
         var w = (int)Math.Ceiling(panel.Width * dpi);
         var h = (int)Math.Ceiling((panel.ActualHeight > 1 ? panel.ActualHeight : 100) * dpi);
         var x = Math.Clamp(r.Left, hostBounds.Left, Math.Max(hostBounds.Left, hostBounds.Right - w));
-        var y = Math.Max(hostBounds.Top, r.Top - h - (int)Math.Round(3 * dpi));
+        var y = Math.Max(hostBounds.Top, markerBounds.Top - h - (int)Math.Round(3 * dpi));
         if (!panel.IsVisible) { panel.Left = x / dpi; panel.Top = y / dpi; return; }
         if (Native.GetWindowRect(panel.Handle, out var current) && (current.Left != x || current.Top != y))
             Native.SetWindowPos(panel.Handle, 0, x,y,0,0,0x15);
@@ -423,7 +423,8 @@ internal sealed class ReaderWindow : Window
         var dx = (cursor.X - x) / scale;
         var aboveBottom = (bottom - cursor.Y) / scale;
         var inside = dx >= 0 && dx <= (expanded ? width : 24) && aboveBottom >= 0 && aboveBottom <= (expanded ? expandedHeight : 20);
-        if (!expanded && inside)
+        if (!expanded && pinned && panel == null) Expand(true);
+        else if (!expanded && inside && panel == null)
         {
             if (since == 0) since = now;
             if (now - since >= 180) { Expand(true); since = 0; }
@@ -464,6 +465,7 @@ internal sealed class ReaderWindow : Window
 
     void Expand(bool value)
     {
+        value = value && panel == null;
         if (expanded == value) return;
         expanded = value;
         ApplyInputStyle();

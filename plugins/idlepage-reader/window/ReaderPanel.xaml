@@ -65,6 +65,11 @@
             <StackPanel x:Name="StylePane" Visibility="Collapsed" Margin="5,3">
                 <TextBlock Text="阅读样式" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,10"/>
                 <StackPanel x:Name="Controls"/>
+                <Viewbox Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Left" Margin="0,4,0,2">
+                    <TextBlock x:Name="StyleSample" TextWrapping="Wrap" ClipToBounds="True" LineStackingStrategy="BlockLineHeight"
+                               Foreground="#67FFFFFF" AutomationProperties.Name="阅读样式示例"
+                               Text="窗外的雨刚停，远处传来一声车铃。她合上书，抬头看见街角的灯亮了。"/>
+                </Viewbox>
                 <Border Height="1" Background="{StaticResource PanelEdge}" Margin="0,5,0,7"/>
                 <DockPanel>
                     <Button Content="恢复默认" Foreground="{StaticResource SecondaryText}" DockPanel.Dock="Left" Click="DefaultClick"/>

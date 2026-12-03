@@ -189,7 +189,15 @@ internal partial class ReaderPanel : Window
         AddSlider("每页行数",1,6,1,o.Lines," 行");
         AddSlider("字号",10,24,1,o.FontSize," DIP");
         AddSlider("文字透明度",10,100,1,Math.Round(o.TextOpacity * 100),"%");
-        editing = true; reader.PositionPanel();
+        editing = true; UpdateSample(o); reader.PositionPanel();
+    }
+    void UpdateSample(Options style)
+    {
+        StyleSample.Width = style.TextWidth - 28;
+        StyleSample.FontSize = style.FontSize;
+        StyleSample.LineHeight = style.FontSize * 1.5;
+        StyleSample.MaxHeight = StyleSample.LineHeight * style.Lines;
+        StyleSample.Opacity = style.TextOpacity;
     }
     void AddSlider(string name, double min, double max, double step, double value, string unit)
     {
@@ -203,8 +211,11 @@ internal partial class ReaderPanel : Window
         System.Windows.Automation.AutomationProperties.SetName(slider, name);
         slider.ValueChanged += (_,_) => {
             readout.Text = $"{slider.Value:0}{unit}";
-            if (editing) reader.ApplyStyle(original with { TextWidth=sliders[0].Value, Lines=(int)sliders[1].Value,
-                FontSize=sliders[2].Value, TextOpacity=sliders[3].Value/100 });
+            if (editing) {
+                var style = original with { TextWidth=sliders[0].Value, Lines=(int)sliders[1].Value,
+                    FontSize=sliders[2].Value, TextOpacity=sliders[3].Value/100 };
+                reader.ApplyStyle(style); UpdateSample(style);
+            }
         };
         sliders.Add(slider); Controls.Children.Add(header); Controls.Children.Add(slider);
     }

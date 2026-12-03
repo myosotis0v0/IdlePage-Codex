@@ -1,6 +1,6 @@
 {
   "name": "idlepage-reader",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Read online and cached novels in a transparent Windows overlay.",
   "skills": "./skills/",
   "interface": {

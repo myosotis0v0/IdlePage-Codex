@@ -172,11 +172,14 @@ class Smoke
             void Open() {
                 SendMessage(handle,0x8002,0,0);
                 Check(window.OwnedWindows.OfType<ReaderPanel>().Single().IsVisible,"owned menu opened");
+                Check(body.Visibility == Visibility.Collapsed,"right-click immediately hides reading text");
             }
             ReaderPanel Panel() => window.OwnedWindows.OfType<ReaderPanel>().Single();
             Open(); var panel = Panel(); Click(panel,"书架"); panel.Search.Text = "回归";
             window.Place(host, away, dpi, 3800, composer);
-            Check(body.Visibility == Visibility.Visible, "open panel holds the reading area");
+            Check(body.Visibility == Visibility.Collapsed, "bookshelf hides reading text");
+            Tick(4000); Tick(4300);
+            Check(body.Visibility == Visibility.Collapsed, "hover cannot expose text while browsing");
             Choose(panel, panel.Rows.Items.Cast<PanelRow>().Single());
             Check(panel.Heading.Text == "回归测试","shelf to catalog");
             Choose(panel, panel.Rows.Items.Cast<PanelRow>().Single(r => r.Chapter?.Id == "b"));
@@ -189,6 +192,7 @@ class Smoke
             Check(((PanelRow)panel.Rows.Items[0]).Resume, "resume comes first");
             Choose(panel,(PanelRow)panel.Rows.Items[0]);
             Open(); panel = Panel(); Click(panel,"阅读样式…");
+            Check(body.Visibility == Visibility.Collapsed && panel.StyleSample.IsVisible,"style preview uses its own sample");
             var sliders = Descendants(panel).OfType<Slider>().ToArray();
             sliders[1].Value=1; sliders[0].Value=180;
             Check(window.Settings.Lines == 1 && window.Settings.TextWidth == 180,"live style");
