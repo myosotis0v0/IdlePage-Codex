@@ -68,11 +68,31 @@ class Smoke
             Entry("catalog:42","catalog",new {catalog=new {chapters=new[]{new {id="a",title="第一章",volume="上卷"},new {id="b",title="第二章",volume="下卷"}}}});
             Entry("chapter:42:a","chapter",new {text=string.Concat(Enumerable.Repeat("从这里开始。",60))});
             var lib = new NovelLibrary(dir.FullName);
+            // A rejected command goes through WPF's real stdio client without ever launching Edge.
+            using (var client = new OnlineReader(Path.Combine(dir.FullName,"pipe"))) {
+                var rejected = client.Request("unknown");
+                var timeout = System.Diagnostics.Stopwatch.StartNew();
+                while (!rejected.IsCompleted && timeout.Elapsed < TimeSpan.FromSeconds(8)) {
+                    System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(
+                        System.Windows.Threading.DispatcherPriority.ApplicationIdle, () => {});
+                    Thread.Sleep(10);
+                }
+                Check(rejected.IsCompletedSuccessfully && rejected.Result.Reason == "unknown-command" &&
+                    File.Exists(Path.Combine(client.CompanionDirectory,"manifest.json")), "packaged bridge and WPF pipe");
+            }
             var window = new ReaderWindow(new Options(0, .5, 360), stop, path, lib);
             var surface = (System.Windows.Controls.Grid)window.Content;
             var body = surface.Children.OfType<System.Windows.Controls.TextBlock>().Single();
             Check(surface.Background is null && body.Background is null, "no painted background behind text");
             var handle = new WindowInteropHelper(window).EnsureHandle();
+            // Use a separate native host, as the real Codex window is outside WPF's ownership tree.
+            var codexFixture = new Window { ShowActivated=false, ShowInTaskbar=false };
+            var hostHandle = new WindowInteropHelper(codexFixture).EnsureHandle();
+            var ownedPanel = new ReaderPanel(window,hostHandle);
+            var panelHandle = new WindowInteropHelper(ownedPanel).EnsureHandle();
+            Check(Native.GetWindow(panelHandle,4) == hostHandle,"panel is owned directly by the Codex host");
+            Check(ReaderWindow.DesktopOwner(panelHandle,hostHandle) == hostHandle,"transient panel resolves to persistent host");
+            ownedPanel.Close(); codexFixture.Close();
             var host = new Native.Rect { Right = 800, Bottom = 600 };
             var near = new Native.Point { X = 10, Y = 300 };
             window.Place(host, near, 1, 100);
@@ -176,6 +196,13 @@ class Smoke
             Open(); panel = Panel(); Click(panel,"阅读样式…"); Descendants(panel).OfType<Slider>().First().Value=220;
             Click(panel,"完成");
             Check(JsonSerializer.Deserialize<Options>(File.ReadAllText(Path.Combine(dir.FullName,"settings.json"))).TextWidth == 220,"style persisted");
+            Open(); panel = Panel(); Click(panel,"设置…");
+            Check(panel.PrefetchCount.Value == 3, "existing settings default to three chapters");
+            panel.PrefetchCount.Value = 9; Click(panel,"取消");
+            Check(window.Settings.PrefetchChapters == 3, "cancel leaves prefetch horizon unchanged");
+            Open(); panel = Panel(); Click(panel,"设置…"); panel.PrefetchCount.Value = 0; Click(panel,"保存");
+            var settings = JsonSerializer.Deserialize<Options>(File.ReadAllText(Path.Combine(dir.FullName,"settings.json")));
+            Check(settings.PrefetchChapters == 0 && settings.TextWidth == 220,"zero disables prefetch and preserves reading style");
             window.Close();
             var restored = new ReaderWindow(new Options(),stop,path,lib);
             Check(restored.CurrentBook.Id == "42" && restored.CurrentChapter.Id == "a","per-book restart");

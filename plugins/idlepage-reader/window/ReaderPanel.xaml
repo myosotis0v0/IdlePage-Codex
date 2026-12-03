@@ -11,12 +11,26 @@
             <StackPanel x:Name="MenuPane">
                 <Button Content="书架" Style="{StaticResource MenuAction}" Click="ShelfClick" Tag="M1,3 L4,3 4,15 1,15 Z M6,2 L9,2 9,15 6,15 Z M10,4 L13,3 16,14 13,15 Z"/>
                 <Button Content="当前书目录" Style="{StaticResource MenuAction}" Click="CatalogClick" Tag="M2,3 H4 M7,3 H15 M2,8 H4 M7,8 H15 M2,13 H4 M7,13 H15"/>
+                <Button x:Name="OnlineMenu" Content="在线与浏览器" Style="{StaticResource MenuAction}" Click="OnlineClick"/>
                 <Border Height="1" Background="{StaticResource PanelEdge}" Margin="7,4"/>
                 <Button Content="阅读样式…" Style="{StaticResource MenuAction}" Click="StyleClick" Tag="M1,4 H6 M9,4 H15 M6,2 V6 M1,11 H10 M13,11 H15 M10,9 V13"/>
+                <Button Content="设置…" Style="{StaticResource MenuAction}" Click="SettingsClick"/>
+            </StackPanel>
+            <StackPanel x:Name="OnlinePane" Visibility="Collapsed">
+                <Button Content="‹ 返回" HorizontalAlignment="Right" Click="MenuClick"/>
+                <Button Content="刷新在线书架" Click="SyncShelf"/>
+                <Button Content="重新获取当前章" Click="SyncChapter"/>
+                <Button Content="显示专用浏览器" Click="ShowBrowser"/>
+                <Button Content="隐藏专用浏览器" Click="HideBrowser"/>
+                <Button Content="浏览器连接设置" Click="SetupBrowser"/>
+                <Button Content="重试预取" Click="RetryPrefetch"/>
+                <Button Content="取消当前任务" Click="CancelOnline"/>
+                <Button Content="全部刷新（重开专用浏览器）" Click="ResetBrowser"/>
             </StackPanel>
             <StackPanel x:Name="BrowsePane" Visibility="Collapsed">
                 <DockPanel Margin="4,0,1,6">
                     <Button Content="‹ 返回" FontSize="12" Foreground="{StaticResource SecondaryText}" DockPanel.Dock="Right" Click="BackClick"/>
+                    <Button x:Name="RefreshButton" Content="刷新" DockPanel.Dock="Right" Click="RefreshClick"/>
                     <TextBlock x:Name="Heading" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                 </DockPanel>
                 <Grid Margin="2,0,2,6">
@@ -60,6 +74,24 @@
                     </StackPanel>
                 </DockPanel>
             </StackPanel>
+            <StackPanel x:Name="SettingsPane" Visibility="Collapsed" Margin="5,3">
+                <TextBlock Text="设置" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,9"/>
+                <TextBlock Text="阅读缓存" FontSize="12" Foreground="{StaticResource SecondaryText}" Margin="0,0,0,7"/>
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Right" Foreground="{StaticResource Accent}"
+                               Text="{Binding Value, ElementName=PrefetchCount, StringFormat={}{0:0} 章}"/>
+                    <TextBlock Text="向后预取章节数"/>
+                </DockPanel>
+                <Slider x:Name="PrefetchCount" Minimum="0" TickFrequency="1" IsSnapToTickEnabled="True" SmallChange="1"
+                        AutomationProperties.Name="向后预取章节数" Margin="0,2"/>
+                <TextBlock Text="设为 0 可关闭预取。已缓存的章节会保留。" Foreground="{StaticResource SecondaryText}" TextWrapping="Wrap"/>
+                <Border Height="1" Background="{StaticResource PanelEdge}" Margin="0,9,0,7"/>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button Content="取消" Click="CancelClick" Margin="0,0,4,0"/>
+                    <Button Content="保存" Background="{StaticResource SelectedFill}" BorderBrush="#57665B" Click="SaveSettings"/>
+                </StackPanel>
+            </StackPanel>
+            <TextBlock x:Name="OnlineNote" Visibility="Collapsed" Foreground="{StaticResource SecondaryText}" TextWrapping="Wrap" Margin="4,5"/>
         </StackPanel>
     </Border>
 </Window>

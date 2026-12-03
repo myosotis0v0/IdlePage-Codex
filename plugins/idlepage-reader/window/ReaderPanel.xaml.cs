@@ -20,15 +20,22 @@ internal partial class ReaderPanel : Window
     string? selectedBook;
     internal nint Handle => new WindowInteropHelper(this).Handle;
 
-    internal ReaderPanel(ReaderWindow reader)
+    internal ReaderPanel(ReaderWindow reader, nint host = 0)
     {
         this.reader = reader; original = reader.Settings;
         InitializeComponent();
         FontWeight = reader.ReaderWeight;
-        Owner = reader;
+        OnlineMenu.Visibility = RefreshButton.Visibility = reader.Online != null ? Visibility.Visible : Visibility.Collapsed;
+        reader.OnlineChanged += OnlineStatus;
+        Closed += (_, _) => reader.OnlineChanged -= OnlineStatus;
+        OnlineStatus();
+        if (host != 0) new WindowInteropHelper(this).Owner = host;
+        else Owner = reader;
         WindowStartupLocation = WindowStartupLocation.Manual;
         Closed += (_, _) => { if (!committed && editing) reader.ApplyStyle(original); };
-        Deactivated += (_, _) => { if (IsVisible) Close(); };
+        Deactivated += (_, _) => Dispatcher.BeginInvoke(new Action(() => {
+            if (IsVisible && !IsActive) Close();
+        }));
         PreviewKeyDown += (_, e) => {
             if (e.Key == Key.Escape) { Close(); e.Handled = true; }
             else if (e.Key == Key.Enter && BrowsePane.IsVisible && Rows.SelectedItem is PanelRow row) {
@@ -46,6 +53,7 @@ internal partial class ReaderPanel : Window
     void Browse(Book? book)
     {
         browsing = book;
+        RefreshButton.Visibility = reader.Online != null && book != NovelLibrary.Sample ? Visibility.Visible : Visibility.Collapsed;
         MenuPane.Visibility = StylePane.Visibility = Visibility.Collapsed;
         BrowsePane.Visibility = Visibility.Visible; Width = 360;
         Heading.Text = book?.Title ?? "书架";
@@ -87,8 +95,15 @@ internal partial class ReaderPanel : Window
     }
     void Notify(string text) { Notice.Text = text; Notice.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible; }
     void FilterChanged(object sender, TextChangedEventArgs e) => Filter();
-    void ShelfClick(object sender, RoutedEventArgs e) => Browse(null);
-    void CatalogClick(object sender, RoutedEventArgs e) => Browse(reader.CurrentBook);
+    async void ShelfClick(object sender, RoutedEventArgs e) {
+        Browse(null);
+        if (reader.Online != null && !reader.Library.HasShelf) await RefreshList(null);
+    }
+    async void CatalogClick(object sender, RoutedEventArgs e) {
+        var book = reader.CurrentBook;
+        Browse(book);
+        if (reader.Online != null && entries.Count == 0) await RefreshList(book);
+    }
     void BackClick(object sender, RoutedEventArgs e)
     {
         if (browsing != null) Browse(null);
@@ -99,14 +114,70 @@ internal partial class ReaderPanel : Window
         if (ItemsControl.ContainerFromElement(Rows, e.OriginalSource as DependencyObject) is ListBoxItem { Content: PanelRow row })
             Choose(row);
     }
-    void Choose(PanelRow row)
+    async void Choose(PanelRow row)
     {
-        if (row.Book != null) Browse(row.Book);
+        if (row.Book != null) {
+            Browse(row.Book);
+            if (reader.Online != null && entries.Count == 0) await RefreshList(row.Book);
+        }
         else if (row.Chapter != null && browsing != null) {
             var offset = row.Resume ? reader.FindBookmark(browsing.Id)?.Offset ?? 0 : 0;
             if (reader.ReadChapter(browsing,row.Chapter,offset)) Close();
-            else Notify("此章正文未缓存，可返回选择其他章节。");
+            else if (reader.Online != null) {
+                if (await reader.FetchChapter(browsing,row.Chapter,offset) && IsVisible) Close();
+            } else Notify("此章正文未缓存，可返回选择其他章节。");
         }
+    }
+
+    void OnlineStatus() {
+        OnlineNote.Text = reader.OnlineMessage;
+        OnlineNote.Visibility = OnlineNote.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+    void OnlineClick(object s, RoutedEventArgs e) {
+        MenuPane.Visibility = Visibility.Collapsed; OnlinePane.Visibility = Visibility.Visible; Width=274;
+    }
+    void MenuClick(object s, RoutedEventArgs e) {
+        OnlinePane.Visibility=Visibility.Collapsed; MenuPane.Visibility=Visibility.Visible; Width=168;
+    }
+    async Task RefreshList(Book? book, bool reset = false) {
+        var result = await reader.Fetch(reset ? "reset" : book == null ? "shelf" : "catalog",book?.Id);
+        if (result.Ok && IsVisible && BrowsePane.IsVisible && browsing == book) Browse(book);
+    }
+    async void RefreshClick(object s,RoutedEventArgs e) => await RefreshList(browsing);
+    async void SyncShelf(object s,RoutedEventArgs e) {
+        OnlinePane.Visibility=Visibility.Collapsed; Browse(null); await RefreshList(null);
+    }
+    async void ResetBrowser(object s,RoutedEventArgs e) {
+        OnlinePane.Visibility=Visibility.Collapsed; Browse(null); await RefreshList(null,true);
+    }
+    async void SyncChapter(object s,RoutedEventArgs e) {
+        if (reader.CurrentBook == NovelLibrary.Sample) { OnlineNote.Text="请选择在线书籍后重新获取。"; OnlineNote.Visibility=Visibility.Visible; return; }
+        var offset=reader.FindBookmark(reader.CurrentBook.Id)?.Offset ?? 0;
+        if (await reader.FetchChapter(reader.CurrentBook,reader.CurrentChapter,offset,true) && IsVisible) Close();
+    }
+    async void ShowBrowser(object s,RoutedEventArgs e) => await reader.BrowserCommand("show");
+    async void HideBrowser(object s,RoutedEventArgs e) => await reader.BrowserCommand("hide");
+    async void CancelOnline(object s,RoutedEventArgs e) => await reader.BrowserCommand("cancel");
+    async void RetryPrefetch(object s,RoutedEventArgs e) => await reader.BrowserCommand("retry");
+    async void SetupBrowser(object s,RoutedEventArgs e) {
+        if (reader.Online == null) return;
+        try { Clipboard.SetText(reader.Online.CompanionDirectory); }
+        catch (System.Runtime.InteropServices.ExternalException) { /* Path is also shown in the menu. */ }
+        await reader.BrowserCommand("setup");
+    }
+
+    void SettingsClick(object sender, RoutedEventArgs e)
+    {
+        MenuPane.Visibility = Visibility.Collapsed;
+        SettingsPane.Visibility = Visibility.Visible;
+        Width = 308;
+        PrefetchCount.Maximum = Options.MaxPrefetchChapters;
+        PrefetchCount.Value = reader.Settings.PrefetchChapters;
+        reader.PositionPanel();
+    }
+    void SaveSettings(object sender, RoutedEventArgs e)
+    {
+        if (reader.SavePrefetch((int)PrefetchCount.Value)) Close();
     }
 
     void StyleClick(object sender, RoutedEventArgs e)

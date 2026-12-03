@@ -15,6 +15,13 @@ internal sealed class ReaderWindow : Window
     internal Options Settings => options;
     internal FontWeight ReaderWeight => body.FontWeight;
     internal NovelLibrary Library { get; }
+    internal OnlineReader? Online { get; }
+    internal string OnlineMessage { get; private set; } = "";
+    internal event Action? OnlineChanged;
+    int onlineRevision;
+    bool foregroundFetch, prefetchRunning;
+    (string Book,string Chapter)? warmed;
+    (Book Book,Bookmark Mark)? restoreOnline;
     internal Book CurrentBook { get; private set; } = NovelLibrary.Sample;
     internal Chapter CurrentChapter { get; private set; } = NovelLibrary.SampleCatalog[0];
     readonly ReadingPages pages = new();
@@ -64,13 +71,19 @@ internal sealed class ReaderWindow : Window
         this.stop = stop;
         var directory = progressPath == null ? Program.Storage : Path.GetDirectoryName(progressPath)!;
         progressFile = Path.Combine(directory, "bookmarks.json");
-        Library = library ?? new NovelLibrary(NovelLibrary.DefaultCache);
+        Library = library ?? new NovelLibrary(Path.Combine(directory,"reading-cache"),NovelLibrary.DefaultCache);
+        if (progressPath == null) {
+            Online = new OnlineReader(directory);
+            Online.Status += status => SetOnlineMessage(OnlineReader.Message(status));
+        }
         state = ReadingState.Load(progressFile);
         var last = Library.Books().FirstOrDefault(b => b.Id == state.LastBook);
         bool restored = last != null && FindBookmark(last.Id) is {} mark &&
             Library.Catalog(last.Id).FirstOrDefault(c => c.Id == mark.ChapterId) is {} chapter &&
             LoadChapter(last, chapter, mark.Offset);
         if (!restored) {
+            if (Online != null && state.LastBook is {} id && id != NovelLibrary.Sample.Id && FindBookmark(id) is {} saved)
+                restoreOnline = (last ?? new Book(id,"上次阅读"),saved);
             int legacy = 0;
             try { int.TryParse(File.ReadAllText(progressPath ?? Path.Combine(directory, "sample-position")), out legacy); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
@@ -104,10 +117,73 @@ internal sealed class ReaderWindow : Window
             HwndSource.FromHwnd(handle)!.AddHook(HandleMessage);
         };
         timer.Tick += (_, _) => Follow();
-        Closed += (_, _) => { RemoveWheelHook(); timer.Stop(); };
+        Closed += (_, _) => { RemoveWheelHook(); timer.Stop(); Online?.Dispose(); };
     }
 
     internal Bookmark? FindBookmark(string book) => state.Books.GetValueOrDefault(book);
+
+    void SetOnlineMessage(string text) { OnlineMessage = text; OnlineChanged?.Invoke(); }
+
+    internal async Task<OnlineReply> Fetch(string kind, string? book = null, string? chapter = null)
+    {
+        if (Online == null) return new(false,null,null,"offline");
+        int revision = ++onlineRevision;
+        foregroundFetch = kind != "warm";
+        prefetchRunning = kind == "warm";
+        if (foregroundFetch) SetOnlineMessage("正在获取在线内容…");
+        var reply = await Online.Request(kind,book,chapter,kind == "warm" ? options.PrefetchChapters : null);
+        if (revision != onlineRevision) return new(false,null,null,"cancelled");
+        foregroundFetch = false; prefetchRunning = false;
+        var message = !reply.Ok ? OnlineReader.Message(reply.Reason) :
+            reply.Skipped != null ? $"已跳过无法读取的章节 · {reply.Skipped}" : "";
+        if (kind != "warm" || message.Length != 0 || OnlineMessage == OnlineReader.Message("loading")) SetOnlineMessage(message);
+        if (message.Length != 0) ShowNotice(message);
+        return reply;
+    }
+
+    internal async Task BrowserCommand(string kind)
+    {
+        if (Online == null) return;
+        if (kind == "retry") {
+            if (options.PrefetchChapters == 0) SetOnlineMessage("预取已关闭，可在设置中调整。");
+            else if (CurrentBook == NovelLibrary.Sample) SetOnlineMessage("请先选择在线书籍。");
+            else { warmed = null; Warm(); }
+            return;
+        }
+        if (kind == "cancel") {
+            onlineRevision++; foregroundFetch = false; prefetchRunning = false;
+            warmed = (CurrentBook.Id,CurrentChapter.Id);
+        }
+        var reply = await Online.Request(kind);
+        SetOnlineMessage(reply.Ok ? kind switch {
+            "setup" => $"请在专用 Edge 加载已复制目录：{Online.CompanionDirectory}",
+            "cancel" => "任务已取消。", "show" => "已显示专用浏览器。", _ => "已隐藏专用浏览器。"
+        } : OnlineReader.Message(reply.Reason));
+    }
+
+    void Warm()
+    {
+        if (restoreOnline is {} resume && !foregroundFetch) {
+            restoreOnline = null;
+            ShowNotice("正在恢复上次阅读…");
+            _ = FetchChapter(resume.Book,new Chapter(resume.Mark.ChapterId,resume.Mark.Title,""),resume.Mark.Offset);
+            return;
+        }
+        var key = (CurrentBook.Id,CurrentChapter.Id);
+        if (Online == null || options.PrefetchChapters == 0 || CurrentBook == NovelLibrary.Sample || warmed == key || foregroundFetch) return;
+        warmed = key;
+        _ = Fetch("warm",CurrentBook.Id,CurrentChapter.Id);
+    }
+
+    internal async Task<bool> FetchChapter(Book book, Chapter chapter, int offset, bool force = false)
+    {
+        var result = await Fetch(force ? "refreshChapter" : "chapter",book.Id,chapter.Id);
+        if (!result.Ok) return false;
+        var actual = Library.Catalog(book.Id).FirstOrDefault(c => c.Id == result.Chapter);
+        if (actual == null || !ReadChapter(book,actual,actual.Id == chapter.Id ? offset : 0)) return false;
+        if (result.Skipped != null) ShowNotice($"已跳过 · {result.Skipped}");
+        return true;
+    }
 
     bool LoadChapter(Book book, Chapter chapter, int offset)
     {
@@ -121,6 +197,10 @@ internal sealed class ReaderWindow : Window
     internal bool ReadChapter(Book book, Chapter chapter, int offset)
     {
         if (!LoadChapter(book, chapter, offset)) return false;
+        restoreOnline = null;
+        if (offset == int.MaxValue) pages.LastPage();
+        if (foregroundFetch) { onlineRevision++; foregroundFetch = false; if (Online != null) _ = Online.Request("cancel"); }
+        warmed = null;
         UpdateText(layoutWidth); Expand(true); pinned = true; SavePosition();
         return true;
     }
@@ -141,6 +221,10 @@ internal sealed class ReaderWindow : Window
         var index = at + direction;
         if (at < 0 || index < 0 || index >= chapters.Length) return;
         if (!LoadChapter(CurrentBook, chapters[index], direction < 0 ? int.MaxValue : 0)) {
+            if (Online != null) {
+                if (!foregroundFetch) _ = FetchChapter(CurrentBook,chapters[index],direction < 0 ? int.MaxValue : 0);
+                ShowNotice("正在获取正文…"); return;
+            }
             ShowNotice($"此章未缓存 · {chapters[index].Title}"); return;
         }
         if (direction < 0) pages.LastPage();
@@ -161,7 +245,8 @@ internal sealed class ReaderWindow : Window
 
     internal void ApplyStyle(Options value)
     {
-        options = value with { Lines = Math.Clamp(value.Lines, 1, 6), FontSize = Math.Clamp(value.FontSize, 10, 24),
+        options = value with { PrefetchChapters = Math.Clamp(value.PrefetchChapters,0,Options.MaxPrefetchChapters),
+            Lines = Math.Clamp(value.Lines, 1, 6), FontSize = Math.Clamp(value.FontSize, 10, 24),
             TextWidth = Math.Clamp(value.TextWidth, 160, 900), TextOpacity = Math.Clamp(value.TextOpacity, .1, 1) };
         body.FontSize = options.FontSize; body.LineHeight = options.FontSize * 1.5;
         body.Opacity = options.TextOpacity;
@@ -174,16 +259,38 @@ internal sealed class ReaderWindow : Window
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { ShowNotice("样式保存失败，请检查本地设置目录"); return false; }
     }
 
+    internal bool SavePrefetch(int count)
+    {
+        count = Math.Clamp(count,0,Options.MaxPrefetchChapters);
+        if (count == options.PrefetchChapters) return true;
+        var original = options;
+        options = options with { PrefetchChapters = count };
+        if (!SaveStyle()) { options = original; return false; }
+        if (prefetchRunning && Online != null) {
+            onlineRevision++; prefetchRunning = false; _ = Online.Request("cancel");
+        }
+        warmed = null; // Recompute against the current chapter on the next reading tick.
+        return true;
+    }
+
     internal void OpenPanel()
     {
         if (panel != null || !IsVisible) return;
         Expand(true);
-        var opened = new ReaderPanel(this); panel = opened;
-        bool restoreHost = false;
-        opened.Closing += (_, _) => restoreHost = host != 0 && Native.GetForegroundWindow() == opened.Handle;
+        var opened = new ReaderPanel(this, host); panel = opened;
+        var owner = host;
+        opened.Closing += (_, _) => {
+            // For Esc or an accepted action, transfer activation before destroying
+            // the active HWND. A click into another application already has a destination.
+            if (owner != 0 && Native.IsWindow(owner) && Native.GetForegroundWindow() == opened.Handle)
+                Native.SetForegroundWindow(owner);
+        };
         opened.Closed += (_, _) => {
             panel = null; since = 0;
-            if (restoreHost && Native.IsWindow(host)) Native.SetForegroundWindow(host);
+            if (host != 0) Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => {
+                if (Native.GetForegroundWindow() == handle && Native.IsWindow(host)) Native.SetForegroundWindow(host);
+                if (Native.GetForegroundWindow() == host) { Follow(); RaiseReader(); }
+            }));
         };
         opened.SizeChanged += (_, _) => PositionPanel();
         PositionPanel();
@@ -224,20 +331,33 @@ internal sealed class ReaderWindow : Window
         catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { return false; }
     }
 
+    internal static nint DesktopOwner(nint window, nint knownHost)
+    {
+        var candidate = window;
+        for (var owner = Native.GetWindow(window,4); owner != 0; owner = Native.GetWindow(owner,4)) {
+            if (owner == knownHost) return owner;
+            if (Native.IsWindowVisible(owner) && IsDesktop(owner)) candidate = owner;
+        }
+        return candidate;
+    }
+
     void Follow()
     {
         if (stop.WaitOne(0)) { Application.Current.Shutdown(); return; }
         var foreground = Native.GetForegroundWindow();
-        if (foreground != lastForeground)
+        if (host != 0 && !Native.IsWindow(host)) { Application.Current.Shutdown(); return; }
+        if (foreground == 0) return; // WM_ACTIVATE can briefly have no destination.
+        var changedForeground = foreground != lastForeground;
+        if (changedForeground)
         {
             lastForeground = foreground;
-            if (foreground != 0 && IsDesktop(foreground)) {
-                host = foreground;
+            if (foreground != host && IsDesktop(foreground)) {
+                // Owned Codex popups are transient. Closing one must not end the reader's lifetime.
+                host = DesktopOwner(foreground,host);
                 new WindowInteropHelper(this).Owner = host;
             }
             SetHotkeyActive(host != 0 && (foreground == host || foreground == panel?.Handle));
         }
-        if (host != 0 && !Native.IsWindow(host)) { Application.Current.Shutdown(); return; }
         if (host == 0 || (foreground != host && foreground != panel?.Handle) || Native.IsIconic(host) || concealed)
         {
             panel?.Close(); RemoveWheelHook();
@@ -254,7 +374,15 @@ internal sealed class ReaderWindow : Window
             pinned = false; Expand(false); since = 0;
             return;
         }
+        bool reshow = !IsVisible;
         Place(bounds, cursor, Math.Max(1, Native.GetDpiForWindow(host)) / 96d, now, composer);
+        if ((changedForeground || reshow) && foreground == host) RaiseReader();
+    }
+
+    void RaiseReader()
+    {
+        if (IsVisible && panel == null && Native.GetForegroundWindow() == host)
+            Native.SetWindowPos(handle, 0, 0, 0, 0, 0, 0x13); // HWND_TOP, no activation or geometry change.
     }
 
     bool UpdateComposer(long now, Native.Rect bounds)
@@ -305,6 +433,7 @@ internal sealed class ReaderWindow : Window
             if (!inside && CollapseOnLeave) Expand(false);
         }
         if (expanded) {
+            if (panel == null) Warm();
             UpdateText(width);
             body.Measure(new Size(width, double.PositiveInfinity));
             expandedHeight = Math.Max(24, Math.Ceiling(body.DesiredSize.Height) + 4);

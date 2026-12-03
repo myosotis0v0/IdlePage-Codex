@@ -7,7 +7,7 @@ internal sealed record Book(string Id, string Title);
 internal sealed record Chapter(string Id, string Title, string Volume);
 internal sealed record Bookmark(string ChapterId, string Title, int Offset, int Percent);
 
-internal sealed class NovelLibrary(string cache)
+internal sealed class NovelLibrary(string cache, string? fallback = null)
 {
     internal static readonly Book Sample = new("sample", "桥上的旧车票（样例）");
     internal static readonly string[] Paragraphs = [
@@ -24,9 +24,14 @@ internal sealed class NovelLibrary(string cache)
 
     T? Read<T>(string key, string kind, Func<JsonElement,T> parse) where T : class
     {
-        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key)));
+        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key))) + ".json";
+        return ReadFile(cache,hash,key,kind,parse) ?? (fallback == null ? null : ReadFile(fallback,hash,key,kind,parse));
+    }
+
+    static T? ReadFile<T>(string directory, string hash, string key, string kind, Func<JsonElement,T> parse) where T : class
+    {
         try {
-            using var file = new FileStream(Path.Combine(cache, hash + ".json"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var file = new FileStream(Path.Combine(directory, hash), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             if (file.Length > 10 * 1024 * 1024) return null;
             using var doc = JsonDocument.Parse(file);
             var root = doc.RootElement;
@@ -37,12 +42,10 @@ internal sealed class NovelLibrary(string cache)
             InvalidOperationException or KeyNotFoundException or FormatException) { return null; }
     }
 
-    internal Book[] Books()
-    {
-        var books = Read("shelf:qidian", "shelf", value => value.GetProperty("books").EnumerateArray()
-            .Select(row => new Book(Field(row, "id"), Field(row, "title"))).ToArray()) ?? [];
-        return [..books, Sample];
-    }
+    Book[]? CachedBooks() => Read("shelf:qidian", "shelf", value => value.GetProperty("books").EnumerateArray()
+        .Select(row => new Book(Field(row, "id"), Field(row, "title"))).ToArray());
+    internal Book[] Books() => [..CachedBooks() ?? [], Sample];
+    internal bool HasShelf => CachedBooks() != null;
     internal Chapter[] Catalog(string book) => book == Sample.Id ? SampleCatalog :
         Read("catalog:" + book, "catalog", value => value.GetProperty("catalog").GetProperty("chapters").EnumerateArray()
             .Select(row => new Chapter(Field(row, "id"), Field(row, "title"), Field(row, "volume"))).ToArray()) ?? [];
